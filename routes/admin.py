@@ -107,17 +107,28 @@ def activate_term(session_id, term_name):
     return redirect(url_for('admin.sessions_list'))
 
 
-# ==================== STUDENT ENROLLMENT (SESSION-SPECIFIC) ====================
+# ==================== STUDENT ENROLLMENT ====================
+
 @admin_bp.route('/enroll-students')
 @admin_required
 def enroll_students():
     ctx = get_current_context()
+
+    # Only active students
+    active_students = list(mongo.students.find(
+        {'status': {'$in': ['active', None]}},   # treat missing status as active
+        {'admission_number': 1, 'name': 1, 'status': 1}
+    ).sort('name', 1))
+
     current_enrollments = get_active_enrollments()
+
     return render_template(
         'admin/term_enrollment.html',
         current_enrollments=current_enrollments,
+        active_students=active_students,
         ctx=ctx,
-        classes=classes  # Pass for dropdown
+        # classes=['Primary 1','Primary 2','Primary 3','Primary 4','Primary 5','Primary 6',         'JSS1','JSS2','JSS3','SSS1','SSS2','SSS3']
+        classes = sorted([c['name'] for c in mongo.classes.find({}, {'name': 1})])
     )
 
 
@@ -134,34 +145,44 @@ def add_student_enrollment():
         flash('Admission number and class are required', 'error')
         return redirect(url_for('admin.enroll_students'))
 
-    # Find or create core student
-    student = find_student_by_admission(adm_no)
+    student = mongo.students.find_one({'admission_number': adm_no})
+
     if not student:
         if not student_name:
             flash('Student name required for new student', 'error')
             return redirect(url_for('admin.enroll_students'))
+
+        # Create new active student
         student_id = mongo.students.insert_one({
             "admission_number": adm_no,
             "name": student_name,
+            "status": "active",
             "results_visible": True,
             "created_at": datetime.utcnow()
         }).inserted_id
         flash(f'New student {student_name} created', 'success')
     else:
+        # Only allow enrollment if student is active
+        if student.get('status') in ['graduated', 'left']:
+            flash(f'Student is marked as {student.get("status")} and cannot be enrolled', 'error')
+            return redirect(url_for('admin.enroll_students'))
+
         student_id = student['_id']
         flash(f'Existing student {student["name"]} enrolled', 'success')
 
-    # Prevent duplicate enrollment in current term
+    # Prevent duplicate enrollment this term
     existing = mongo.enrollments.find_one({
         "student_id": student_id,
         "session": ctx["session_name"],
         "term": ctx["term"]
     })
+
     if existing:
         flash('Student already enrolled this term', 'warning')
     else:
         mongo.enrollments.insert_one({
             "student_id": student_id,
+            "admission_number": adm_no,
             "session": ctx["session_name"],
             "term": ctx["term"],
             "class_": class_,
@@ -172,7 +193,6 @@ def add_student_enrollment():
         flash(f'Enrolled in {class_}', 'success')
 
     return redirect(url_for('admin.enroll_students'))
-
 
 # ==================== LEGACY ROUTES (kept for compatibility or future use) ====================
 # You can gradually migrate these to use session context
@@ -224,32 +244,38 @@ def student_detail(student_id):
 @admin_bp.route('/toggle_visibility', methods=['POST'])
 @admin_required
 def toggle_visibility():
-    adm_no = request.form['adm_no']
+    adm_no = request.form.get('adm_no')
     current_visible = request.form.get('current_visible') == 'true'
+    new_visible = not current_visible
 
-    # Update in term_enrollments (your current term enrollment collection)
+    ctx = get_current_context()
+    session_name = ctx['session_name']
+    term = ctx['term']
+
+    print(f"Toggling visibility for {adm_no} | {session_name} | {term} → {new_visible}")
+
     result = mongo.term_enrollments.update_one(
-        {'admission_number': adm_no},
-        {'$set': {'results_visible': not current_visible}}
+        {
+            'admission_number': adm_no,
+            'session': session_name,
+            'term': term
+        },
+        {'$set': {'results_visible': new_visible}}
     )
 
-    if result.modified_count:
-        new_state = not current_visible
-    else:
-        # If not found, set to True by default
-        mongo.term_enrollments.update_one(
-            {'admission_number': adm_no},
-            {'$set': {'results_visible': True}},
-            upsert=True
-        )
-        new_state = True
+    print(f"Matched: {result.matched_count}, Modified: {result.modified_count}")
+
+    if result.matched_count == 0:
+        return jsonify({
+            'success': False,
+            'error': 'No enrollment found for this student in the current term'
+        }), 404
 
     return jsonify({
         'success': True,
-        'new_visible': new_state,
-        'label': 'Visible' if new_state else 'Hidden'
+        'new_visible': new_visible,
+        'label': 'Visible' if new_visible else 'Hidden'
     })
-
 
 @admin_bp.route('/promote', methods=['GET', 'POST'])
 @admin_required
@@ -500,8 +526,8 @@ def register_students():
 def create_teacher():
     # Get current active session and term
     current_context = mongo.current_context.find_one({'active': True}) or {}
-    current_session = current_context.get('session_name') or "2025/2026"
-    current_term = current_context.get('term') or "First"
+    current_session = get_current_context()['session_name'] or "2025/2026"
+    current_term = get_current_context()['term'] or "First"
 
     if request.method == 'POST':
         name = request.form['name'].strip().title()
@@ -707,18 +733,27 @@ def term_enrollment():
 @admin_bp.route('/class_students/<class_name>')
 @admin_required
 def class_students(class_name):
-    current_session = get_current_context()['session_name']  # Make dynamic
-    current_term = get_current_context()['term']  # Make dynamic or from form
+    current_session = get_current_context()['session_name']
+    current_term = get_current_context()['term']
 
-    # All students in this class for current term
-    students = list(mongo.term_enrollments.find({
+    # Get enrollments for this class + term
+    enrollments = list(mongo.term_enrollments.find({
         'class': class_name,
         'session': current_session,
         'term': current_term
     }).sort('name', 1))
 
-    if not students:
-        flash('No students enrolled in this class for current term', 'info')
+    students = []
+    for enr in enrollments:
+        student = mongo.students.find_one({'admission_number': enr.get('admission_number')})
+        if student:
+            # Merge enrollment + student data
+            students.append({
+                'admission_number': student['admission_number'],
+                'name': student.get('name', enr.get('name', '—')),
+                'status': student.get('status', 'active'),
+                'results_visible': enr.get('results_visible', True)
+            })
 
     return render_template(
         'admin/class_students.html',
@@ -789,37 +824,44 @@ def save_student_results():
 def edit_student(adm_no):
     current_session = get_current_context()['session_name']
     current_term = get_current_context()['term']
-    
+
+    # Core student data
     student = mongo.students.find_one({'admission_number': adm_no})
-    enrollment = mongo.term_enrollments.find_one({'admission_number': adm_no})
-    
+    if not student:
+        flash('Student not found', 'error')
+        return redirect(url_for('admin.manage_students'))
+
+    # Current term enrollment (this is the source of truth for class)
+    enrollment = mongo.term_enrollments.find_one({
+        'admission_number': adm_no,
+        'session': current_session,
+        'term': current_term
+    })
+
+    # Current term results
     results = list(mongo.results.find({
         'admission_number': adm_no,
         'session': current_session,
         'term': current_term
     }).sort('subject', 1))
 
-    # Load comments from student_term_profiles
+    # Comments
     profile = mongo.student_term_profiles.find_one({
         'admission_number': adm_no,
         'session': current_session,
         'term': current_term
     }) or {}
 
-    teacher_comment = profile.get('class_teacher_comment', '')
-    principal_comment = profile.get('principal_comment', '')
-
     return render_template(
         'admin/edit_student.html',
         student=student,
         enrollment=enrollment,
         results=results,
+        current_session=current_session,
         current_term=current_term,
-        teacher_comment=teacher_comment,
-        principal_comment=principal_comment
+        teacher_comment=profile.get('class_teacher_comment', ''),
+        principal_comment=profile.get('principal_comment', '')
     )
-
-
     
 @admin_bp.route('/classes')
 @admin_required

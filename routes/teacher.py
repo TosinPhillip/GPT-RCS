@@ -29,6 +29,7 @@ def login():
         phone_password = request.form['password'].strip()
 
         # Get the CURRENT active term
+        current_session = get_current_context()['session_name']
         current_term = get_current_context()['term']   # Make sure this returns the active term
 
         # Find teacher profile for the CURRENT term first
@@ -48,7 +49,7 @@ def login():
         if teacher:
             sesh['teacher_email'] = teacher['email']
             sesh['teacher_name'] = teacher['name']
-            sesh['teacher_session'] = teacher['session']
+            sesh['teacher_session'] = current_session
             sesh['teacher_term'] = teacher['term']
             sesh['role'] = 'teacher'
 
