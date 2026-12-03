@@ -592,7 +592,8 @@ def class_detail(class_name):
         session=session_val
     )
 
-# Student profile
+
+## STUDENT PROFILE
 @teacher_bp.route('/student/<regex:adm_no>')
 @teacher_required
 def student_profile(adm_no):
@@ -600,12 +601,13 @@ def student_profile(adm_no):
     session_val = sesh['teacher_session']
     term = sesh['teacher_term']
 
+    # Get student
     student = mongo.students.find_one({'admission_number': adm_no})
     if not student:
         flash('Student not found', 'error')
         return redirect(url_for('teacher.dashboard'))
 
-    # Get current enrollment
+    # Get current term enrollment
     enrollment = mongo.term_enrollments.find_one({
         'admission_number': adm_no,
         'session': session_val,
@@ -615,7 +617,7 @@ def student_profile(adm_no):
         flash('Student not enrolled in current term', 'error')
         return redirect(url_for('teacher.dashboard'))
 
-    # Verify teacher is class teacher
+    # Verify this teacher is the class teacher
     assignment = mongo.class_assignments.find_one({
         'teacher_email': teacher_email,
         'class': enrollment['class'],
@@ -626,35 +628,40 @@ def student_profile(adm_no):
         flash('You are not the class teacher of this student', 'error')
         return redirect(url_for('teacher.dashboard'))
 
-    # Fetch current term results
+    # Fetch results for current term
     results = list(mongo.results.find({
         'admission_number': adm_no,
         'session': session_val,
         'term': term
     }).sort('subject', 1))
 
-    # For Third Term: Add cumulative from previous terms
-    if term == 'Third':
-        for res in results:
-            # Fetch 1st Term
+    # Add cumulative scores for Third Term + ensure grade exists
+    for res in results:
+        # Cumulative for Third Term
+        if term == 'Third':
             first = mongo.results.find_one({
                 'admission_number': adm_no,
                 'session': session_val,
                 'term': 'First',
                 'subject': res['subject']
             })
-            res['cumulative1'] = first.get('total', 0) if first else 0
-
-            # Fetch 2nd Term
             second = mongo.results.find_one({
                 'admission_number': adm_no,
                 'session': session_val,
                 'term': 'Second',
                 'subject': res['subject']
             })
+            res['cumulative1'] = first.get('total', 0) if first else 0
             res['cumulative2'] = second.get('total', 0) if second else 0
 
-    # Fetch or create profile (comment & psychomotor)
+        # Calculate grade if missing
+        if not res.get('grade'):
+            total = res.get('total', 0)
+            grade, remark = get_grade_and_remark(total)
+            res['grade'] = grade
+            res['remark'] = remark
+
+    # Fetch teacher comment & psychomotor
     profile = mongo.student_term_profiles.find_one({
         'admission_number': adm_no,
         'session': session_val,
@@ -676,6 +683,7 @@ def student_profile(adm_no):
         term=term,
         session=session_val
     )
+    
 # Save Comment & Ratings
 @teacher_bp.route('/save_profile', methods=['POST'])
 @teacher_required

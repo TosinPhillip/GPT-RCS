@@ -157,3 +157,20 @@ def check_password(stored_hash: str, provided_password: str) -> bool:
         provided_password.encode('utf-8'), 
         stored_hash.encode('utf-8')
     )
+
+
+def get_grade_and_remark(total):
+    total = float(total or 0)
+
+    if total >= 70:
+        return 'A', 'Excellent'
+    elif total >= 60:
+        return 'B', 'Very Good'
+    elif total >= 50:
+        return 'C', 'Good'
+    elif total >= 45:
+        return 'D', 'Fair'
+    elif total >= 40:
+        return 'E', 'Pass'
+    else:
+        return 'F', 'Fail'   # 0 – 39
