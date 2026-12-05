@@ -1,7 +1,7 @@
 # routes/student.py — Updated to use student_required from utils/auth.py
 from flask import Blueprint, render_template, request, session as sesh, jsonify, redirect, url_for, flash
 from extensions import mongo
-from utils.auth import student_required, calculate_position_in_class, calculate_subject_position
+from utils.auth import student_required, calculate_position_in_class, calculate_subject_position, get_grade_and_remark
 from utils.sessions import get_current_context, get_active_enrollments, find_student_by_admission, get_active_session
 import bcrypt, re
 
@@ -155,7 +155,8 @@ def get_results():
         ca1 = float(doc.get('ca1', 0))
         ca2 = float(doc.get('ca2', 0))
         exam = float(doc.get('exam', 0))
-
+        if ca1 == 0 and ca2 == 0 and exam == 0:
+            continue
         # Cumulative logic for Third Term
         if term_name == 'Third':
             first = mongo.results.find_one({
@@ -175,20 +176,22 @@ def get_results():
             subject_total = round((cum1 + cum2 + ca1 + ca2 + exam) / 3, 2)
         else:
             subject_total = round(ca1 + ca2 + exam, 2)
+            if subject_total == 0:
+                continue
 
         grand_total += subject_total
 
         # Calculate Subject Position
         subject_position = calculate_subject_position(adm_no, subject_name, session_name, term_name)
-
+        grade, remark = get_grade_and_remark(subject_total)
         subjects.append({
             'subject': subject_name,
             'ca1': ca1,
             'ca2': ca2,
             'exam': exam,
             'total': subject_total,
-            'grade': doc.get('grade', '—'),
-            'remark': doc.get('remark', ''),
+            'grade': grade,
+            'remark': remark,
             'position': subject_position
         })
 
